@@ -6208,9 +6208,10 @@ void GameServer::restore_equipment(ClientState& cs, const sockaddr_in& addr, con
         // Retail's order (every re-delivery burst captured): the backpack,
         // the equipment, the quest storage, then the worn resource bags. Its
         // export is also what makes pawn + 6 a container the client resolves.
-        if (!send_storage(cs,addr,client_key,kBackpackStorage,backpack,"EquipmentRestore") ||
-            !send_storage(cs,addr,client_key,kEquipmentStorage,equipment,"EquipmentRestore") ||
-            !send_storage(cs,addr,client_key,kQuestStorage,quest,"EquipmentRestore"))
+        const bool backpack_sent = send_storage(cs,addr,client_key,kBackpackStorage,backpack,"EquipmentRestore");
+        const bool equipment_sent = backpack_sent && send_storage(cs,addr,client_key,kEquipmentStorage,equipment,"EquipmentRestore");
+        if (equipment_sent) ++cs.equipment_restore_epoch;
+        if (!equipment_sent || !send_storage(cs,addr,client_key,kQuestStorage,quest,"EquipmentRestore"))
             spdlog::warn("[EquipmentRestore] Delivery failed for {}; not retried this connection",state->identity.id);
         else if (const auto inventory=inventory_repository().load(state->identity.id)) {
             deliver_resource_bags(cs,addr,client_key,*inventory,"EquipmentRestore",true);

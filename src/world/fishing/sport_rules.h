@@ -286,9 +286,37 @@ inline std::array<double, 3> sport_return_step(std::array<double, 3>& fish, cons
 }
 
 // ---- the lure ----------------------------------------------------------------------------
-/// U < keep_per_level x Fishing level keeps the lure (3.8 % at level 38).
-inline bool sport_keep_lure(int fishing_level, double keep_per_level, double u) {
-    return u < keep_per_level * std::max(0, fishing_level);
+/// How a hooked sport-fishing encounter ended, for deciding post-encounter lure recovery.
+enum class SportLureOutcome : uint8_t {
+    NormalCatch,    // 1x base recovery chance
+    CriticalCatch,  // critical_keep_lure_mult (default 4x) recovery chance
+    Escape,         // 1x base recovery chance (strain, line limit, fight timer, GM)
+    Forfeit,        // 0x (disconnect, death/abandon, or gear-unequip escape)
+};
+/// Lure-recovery chance multiplier for `outcome` when `keep_lure` is enabled; 0.0 disables recovery.
+inline double sport_lure_recovery_multiplier(SportLureOutcome outcome, bool keep_lure, double critical_mult) {
+    if (!keep_lure) return 0.0;
+    switch (outcome) {
+    case SportLureOutcome::NormalCatch:
+    case SportLureOutcome::Escape:
+        return 1.0;
+    case SportLureOutcome::CriticalCatch:
+        return std::isfinite(critical_mult) && critical_mult >= 1.0 ? critical_mult : 1.0;
+    case SportLureOutcome::Forfeit:
+        return 0.0;
+    }
+    return 0.0;
+}
+/// Lure-recovery probability for `fishing_level` at `keep_per_level`, scaled by `multiplier` and
+/// clamped to [0, 1] (at level 38 with 0.001/lvl: 3.8 % base, 15.2 % at 4x).
+inline double sport_keep_lure_chance(int fishing_level, double keep_per_level, double multiplier = 1.0) {
+    if (fishing_level <= 0 || !(keep_per_level > 0.0) || !(multiplier > 0.0)) return 0.0;
+    if (!std::isfinite(keep_per_level) || !std::isfinite(multiplier)) return 1.0;
+    return std::clamp(keep_per_level * static_cast<double>(fishing_level) * multiplier, 0.0, 1.0);
+}
+/// U < sport_keep_lure_chance(fishing_level, keep_per_level, multiplier) keeps/recovers the lure.
+inline bool sport_keep_lure(int fishing_level, double keep_per_level, double u, double multiplier = 1.0) {
+    return u < sport_keep_lure_chance(fishing_level, keep_per_level, multiplier);
 }
 
 // ---- what the fisher knows ----------------------------------------------------------------

@@ -5578,6 +5578,13 @@ add_test(NAME test_mount_cosmetic_codec COMMAND test_mount_cosmetic_codec)
 
 
 
+# Sport fishing lure recovery (world/fishing/sport_rules.h, sport_settings.h, items/equipment_service.h):
+# standalone unit tests requiring no retail design/ or PostgreSQL instance.
+add_executable(test_sport_fishing_lure_recovery src/tests/test_sport_fishing_lure_recovery.cpp)
+target_include_directories(test_sport_fishing_lure_recovery PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(test_sport_fishing_lure_recovery PRIVATE AOC_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_sport_fishing_lure_recovery PRIVATE aoc_items aoc_emit_codecs nlohmann_json::nlohmann_json)
+add_test(NAME test_sport_fishing_lure_recovery COMMAND test_sport_fishing_lure_recovery)
 
 # NpcRootMotionFeed (net/npc/npc_root_motion_feed.h): which update of a creature's swing carries RepRootMotion's montage
 # reference, per watcher, against a fake sink. It needs only the codec (aoc_emit_codecs); the montage type is a header.
@@ -8125,6 +8132,7 @@ set(_aoc_standalone_candidates
     test_money_tag
     test_relevancy_tiers
     test_tick_profile
+    test_sport_fishing_lure_recovery
     link_check_aoc_module_migrations
     link_check_aoc_postgres_connection
     link_check_aoc_client_mod

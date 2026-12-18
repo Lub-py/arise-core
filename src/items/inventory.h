@@ -340,6 +340,19 @@ public:
         else it->second.quantity-=quantity;
         publish(std::move(next));
     }
+    // Adds `quantity` back onto an existing worn stack in `slot` up to `max_stack` (sport fishing's lure recovery):
+    // equipment is not a stack container, so `add_to_stack` cannot reach it. Refuses a worn resource bag, a wrong
+    // instance id, zero quantity/limit, or exceeding `max_stack`.
+    void add_to_equipped(EquipSlot slot, uint32_t quantity, const std::string& expected_id, uint32_t max_stack) {
+        if (is_resource_bag_slot(slot)) throw std::invalid_argument("A worn resource bag is not a stack");
+        auto next=state_;
+        const auto it=next.equipment.find(slot);
+        if (it==next.equipment.end() || it->second.id!=expected_id) throw std::invalid_argument("Worn item missing or changed");
+        if (!quantity || !max_stack || it->second.quantity>=max_stack || quantity>max_stack-it->second.quantity)
+            throw std::invalid_argument("Stack would exceed the stack limit");
+        it->second.quantity+=quantity;
+        publish(std::move(next));
+    }
     // First slice rejects occupied slots: swapping and arbitrary two-handed
     // compatibility need additional decoded design rules, not name heuristics.
     void equip_item(const StartingEquipmentCatalog& catalog, uint32_t backpack_slot,

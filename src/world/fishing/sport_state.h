@@ -179,8 +179,12 @@ struct SportSession {
     double power = 0;
     int fishing_level = 0;
     std::optional<protocol::emit::ActiveAbility> cast_item;   // the player's cast, as last sent
-    // The lure, decided and stored at the hook (sport_take_lure) and told at the encounter's end (sport_tell_lure).
+    // The lure: always deducted and stored at the hook (sport_take_lure); recovery rolls once when a completed
+    // encounter ends (sport_recover_lure) and is reported to the client in sport_tell_lure.
     bool lure_kept = false;
+    bool lure_recovery_eligible = true;              // false on gear-unequip escape (forfeits recovery roll)
+    bool lure_slot_changed = false;                  // slot 74 changed after hook (client no longer holds pre-hook stack)
+    uint64_t lure_taken_restore_epoch = 0;           // ClientState::equipment_restore_epoch when sport_take_lure ran
     std::optional<items::ItemInstance> lure_taken;   // the worn stack as it was before one came off
     std::string lure_said;
     uint32_t cast_item_id = 0;

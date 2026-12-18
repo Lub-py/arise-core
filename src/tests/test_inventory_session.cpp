@@ -890,6 +890,53 @@ int main() {
         }
     }
 
+    // take_from_equipped and add_to_equipped mutate a worn stack in one commit with full validation.
+    {
+        StartingEquipmentCatalog lures({{"Fighter", {StartingItem{EquipSlot::Chest, ItemVariant{0x5000, 0}}}}});
+        lures.allow(ItemVariant{0x5001, 0}, EquipSlot::FishingLure);
+        lures.allow(ItemVariant{0x5002, 0}, EquipSlot::ResourceBag);
+        const ItemInstance lure{make_id(), ItemVariant{0x5001, 0}, ItemCreationState{1, 100.0f, 1000}, 5};
+        const ItemInstance bag{make_id(), ItemVariant{0x5002, 0}, ItemCreationState{1, 100.0f, 1000}, 1};
+        InventorySnapshot start;
+        start.owner_id = "fisher";
+        start.class_name = "Fighter";
+        start.backpack_capacity = 10;
+        start.starting_equipment_granted = true;
+        start.equipment[EquipSlot::FishingLure] = lure;
+        start.equipment[EquipSlot::ResourceBag] = bag;
+
+        FakeInventoryRepository lure_repo;
+        lure_repo.state = start;
+        InventorySession lure_session(lures, lure_repo, "fisher", "Fighter", 10);
+
+        lure_session.take_from_equipped(EquipSlot::FishingLure, 1, lure.id);
+        assert(lure_repo.save_count == 1 && lure_session.snapshot().equipment.at(EquipSlot::FishingLure).quantity == 4);
+
+        lure_session.add_to_equipped(EquipSlot::FishingLure, 1, lure.id, 10);
+        assert(lure_repo.save_count == 2 && lure_session.snapshot().equipment.at(EquipSlot::FishingLure).quantity == 5);
+
+        // Validation failures throw before any save.
+        auto rejects = [&](auto&& fn) {
+            bool threw = false;
+            try { fn(); } catch (const std::invalid_argument&) { threw = true; }
+            assert(threw);
+        };
+        rejects([&] { lure_session.add_to_equipped(EquipSlot::FishingLure, 0, lure.id, 10); });
+        rejects([&] { lure_session.add_to_equipped(EquipSlot::FishingLure, 1, lure.id, 5); });
+        rejects([&] { lure_session.add_to_equipped(EquipSlot::FishingLure, 6, lure.id, 10); });
+        rejects([&] { lure_session.add_to_equipped(EquipSlot::FishingLure, 1, make_id(), 10); });
+        rejects([&] { lure_session.add_to_equipped(EquipSlot::ResourceBag, 1, bag.id, 10); });
+        assert(lure_repo.save_count == 2 && lure_session.snapshot().equipment.at(EquipSlot::FishingLure).quantity == 5);
+
+        // Repository save failure rolls back cleanly.
+        lure_repo.throw_on_save = true;
+        bool save_failed = false;
+        try { lure_session.add_to_equipped(EquipSlot::FishingLure, 1, lure.id, 10); }
+        catch (const std::runtime_error&) { save_failed = true; }
+        assert(save_failed && lure_repo.save_count == 2 &&
+               lure_session.snapshot().equipment.at(EquipSlot::FishingLure).quantity == 5);
+    }
+
     std::cout << "test_inventory_session passed\n";
     return 0;
 }

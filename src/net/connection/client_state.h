@@ -613,6 +613,9 @@ struct ClientState {
     std::chrono::steady_clock::time_point level_visibility_at{};
     bool inventory_snapshot_probe_sent = false;
     bool equipment_restore_sent = false;
+    // Incremented each time `restore_equipment` sends `kEquipmentStorage` to the client; sport fishing compares
+    // this against the hook-time epoch to detect whether the client already saw a post-hook equipment snapshot.
+    uint64_t equipment_restore_epoch = 0;
     // Once per login, not retried when equipment containers are re-delivered.
     bool item_bag_repair_checked = false;
     // Once per login as well: the login's delivery of the containers has
@@ -3015,6 +3018,7 @@ struct ClientState {
         item_casts_carried.reset();
         inventory_snapshot_probe_sent = false;
         equipment_restore_sent = false;
+        equipment_restore_epoch = 0;
         item_bag_repair_checked = false;
         login_delivery_begun = false;
         quest_sort_reported = false;

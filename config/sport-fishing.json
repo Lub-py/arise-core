@@ -52,6 +52,7 @@
   "encounter_ending_callout": false,
   "passive_strain_confirmation": false,
   "keep_lure": true,
+  "critical_keep_lure_mult": 4.0,
   "lure_kept_callout": true,
   "rod_durability_loss": 10,
   "crate_roll": "correlated",

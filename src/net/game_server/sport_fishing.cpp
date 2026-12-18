@@ -68,9 +68,10 @@ const aoc::world::fishing::SportFishingSettings& GameServer::sport_settings() {
     for (const auto& warning : warnings) spdlog::warn("[SportFishing] {}: {}", path.string(), warning);
     const auto& s = *sport_settings_;
     spdlog::info("[SportFishing] Switches{}: enabled {}, salt {}, fresh {}, chum {}, ticks {}, root motion {}, "
-                 "execute {} ({:.3f}, {} turns), escape at {}, keep lure {}, crate roll {}", missing ? " (no file: defaults)" : "",
-                 s.enabled, s.saltwater, s.freshwater, s.require_chum, s.tick_source, s.root_motion, s.execute,
-                 s.execute_threshold, s.execute_after_turns, s.escape_strain_limit, s.keep_lure, s.crate_roll);
+                 "execute {} ({:.3f}, {} turns), escape at {}, keep lure {} (crit {:.1f}x), crate roll {}",
+                 missing ? " (no file: defaults)" : "", s.enabled, s.saltwater, s.freshwater, s.require_chum,
+                 s.tick_source, s.root_motion, s.execute, s.execute_threshold, s.execute_after_turns,
+                 s.escape_strain_limit, s.keep_lure, s.critical_keep_lure_mult, s.crate_roll);
     sport_grounds_built_ = false;   // a water switched on or off changes the grounds
     return *sport_settings_;
 }
@@ -468,9 +469,16 @@ void GameServer::sport_fishing_gear_changed(ClientState& cs, const std::string& 
         const auto found = inventory.equipment.find(slot);
         return found == inventory.equipment.end() ? std::string{} : found->second.id;
     };
+    const auto worn_qty = [](const aoc::items::InventorySnapshot& inventory, EquipSlot slot) -> uint32_t {
+        const auto found = inventory.equipment.find(slot);
+        return found == inventory.equipment.end() ? 0u : found->second.quantity;
+    };
     // Only a change this move made: a session whose gear was already off (the hook roll's to end) is not new news.
     const bool rod_moved = worn(before, EquipSlot::FishingRod) != worn(after, EquipSlot::FishingRod);
     const bool lure_moved = worn(before, EquipSlot::FishingLure) != worn(after, EquipSlot::FishingLure);
+    const bool lure_stack_changed =
+        lure_moved || worn_qty(before, EquipSlot::FishingLure) != worn_qty(after, EquipSlot::FishingLure);
+    if (lure_stack_changed) s.lure_slot_changed = true;
     if (!rod_moved && !lure_moved) return;
     const auto rod_after = after.equipment.find(EquipSlot::FishingRod);
     const auto rod_change = sf::sport_rod_change(
@@ -497,7 +505,7 @@ void GameServer::sport_fishing_gear_changed(ClientState& cs, const std::string& 
                          sf::sport_phase_name(s.phase), sport_settings().end_on_unequip);
         return;
     case sf::SportUnequip::EndCast: return sport_end_cast(cs, client_key, s, why, /*cancel=*/true);
-    case sf::SportUnequip::Escape: return sport_escape(cs, client_key, s, why);
+    case sf::SportUnequip::Escape: return sport_escape(cs, client_key, s, why, /*allow_lure_recovery=*/false);
     }
 }
 
@@ -1823,15 +1831,8 @@ void GameServer::sport_execute_step(ClientState& cs, const std::string& client_k
 bool GameServer::sport_take_lure(ClientState& cs, const aoc::world::CharacterSnapshot& state,
                                  aoc::world::fishing::SportSession& s) {
     const auto* catalog = sport_catalog();
-    const auto& settings = sport_settings();
     const auto* lure = catalog->lure(s.lure_item);
     const std::string name = lure ? lure->display : item_display_name(s.lure_item);
-    if (settings.keep_lure &&
-        aoc::world::fishing::sport_keep_lure(s.fishing_level, catalog->rules().keep_lure_per_level, sport_uniform())) {
-        s.lure_kept = true;
-        s.lure_said = name + " kept";
-        return true;
-    }
     try {
         const auto inventory = inventory_repository().load(state.identity.id);
         const auto worn = inventory ? inventory->equipment.find(aoc::items::EquipSlot::FishingLure)
@@ -1841,13 +1842,20 @@ bool GameServer::sport_take_lure(ClientState& cs, const aoc::world::CharacterSna
             return false;
         }
         const auto before = worn->second;
-        // One off the worn stack, stored in ONE step on the instance this cast holds: the stack is never off the slot
-        // between two writes, so a failed second write cannot lose the whole of it.
-        const auto after = equipment_service().take_equipped(state.identity.id, state.identity.class_name,
-                                                             kBackpackStorage.capacity, aoc::items::EquipSlot::FishingLure,
-                                                             before.id, 1);
+        // Always deduct one off the worn stack at hook in ONE step on the instance this cast holds: the stack is
+        // never off the slot between two writes, and a relog, death, or unequip mid-fight leaves it spent.
+        // Recovery (1x base, or critical_keep_lure_mult on a critical catch) rolls only after the encounter ends
+        // (sport_recover_lure).
+        const auto after = postgres_inventory().with_reason({aoc::storage::pg::ItemReason::SportFish}, [&] {
+            return equipment_service().take_equipped(state.identity.id, state.identity.class_name,
+                                                     kBackpackStorage.capacity, aoc::items::EquipSlot::FishingLure,
+                                                     before.id, 1);
+        });
         aoc::net::world_state::CharacterEquipmentSync{character_states_, &equipment_service()}.apply(state.identity.id, after);
         s.lure_taken = before;
+        s.lure_kept = false;
+        s.lure_slot_changed = false;
+        s.lure_taken_restore_epoch = cs.equipment_restore_epoch;
         s.lure_said = fmt::format("{} lost ({} left)", name, before.quantity - 1);
         return true;
     } catch (const std::exception& ex) {
@@ -1869,30 +1877,41 @@ void GameServer::sport_tell_lure(ClientState& cs, const std::string& client_key,
     if (!s.lure_taken) return;
     const auto before = std::move(*s.lure_taken);
     s.lure_taken.reset();
-    // The client still shows the stack as it was at the hook. Still worn (or used up): slot 74 loses one. Moved since
-    // (end_on_unequip's escape): the containers go again instead of a Remove on a slot that no longer holds it.
-    bool in_slot = before.quantity <= 1;
-    if (!in_slot) {
-        try {
-            const auto inventory = inventory_repository().load(s.character_id);
-            const auto worn = inventory ? inventory->equipment.find(aoc::items::EquipSlot::FishingLure)
-                                        : std::map<aoc::items::EquipSlot, aoc::items::ItemInstance>::const_iterator{};
-            in_slot = inventory && worn != inventory->equipment.end() && worn->second.id == before.id;
-        } catch (const std::exception&) {}
-    }
-    if (in_slot) {
-        emit::ItemStorageEventWire remove;
-        remove.event_type = static_cast<uint8_t>(emit::ItemStorageEventCodec::EventType::Remove);
-        remove.item = emit::ItemInstanceCodec::from_owned(before);
-        remove.instigating_client = emit::CharacterGuidCodec::parse(s.character_id) ? s.character_id : "";
-        emit::StorageEventContainerWire target;
-        target.storage = {allocate_player_block(client_key).pawn + kEquipmentStorage.index + 1, 0, 0};
-        target.slots.push_back({static_cast<uint32_t>(aoc::items::EquipSlot::FishingLure), 1, before.id});
-        remove.targets.push_back(std::move(target));
-        if (!send_controller_rpc(cs, cs.addr, client_key, kClientReceiveStorageEvent, emit::ItemStorageEventCodec::encode(remove)))
+    // If a post-hook equipment restore already pushed the deducted stack to the client (epoch advanced) or one is
+    // already queued (!equipment_restore_sent), do NOT emit a 236 Remove or the client would decrement a second time.
+    const bool already_synced_or_pending =
+        cs.equipment_restore_epoch != s.lure_taken_restore_epoch || !cs.equipment_restore_sent;
+    if (!already_synced_or_pending) {
+        if (s.lure_slot_changed) {
             cs.equipment_restore_sent = false;
-    } else {
-        cs.equipment_restore_sent = false;
+        } else {
+            // The client still shows the stack as it was at the hook. Still worn (or used up): slot 74 loses one.
+            // Moved since without a gear-change notification: the containers go again instead of a stale Remove.
+            bool in_slot = before.quantity <= 1;
+            if (!in_slot) {
+                try {
+                    const auto inventory = inventory_repository().load(s.character_id);
+                    const auto worn = inventory ? inventory->equipment.find(aoc::items::EquipSlot::FishingLure)
+                                                : std::map<aoc::items::EquipSlot, aoc::items::ItemInstance>::const_iterator{};
+                    in_slot = inventory && worn != inventory->equipment.end() && worn->second.id == before.id;
+                } catch (const std::exception&) {}
+            }
+            if (in_slot) {
+                emit::ItemStorageEventWire remove;
+                remove.event_type = static_cast<uint8_t>(emit::ItemStorageEventCodec::EventType::Remove);
+                remove.item = emit::ItemInstanceCodec::from_owned(before);
+                remove.instigating_client = emit::CharacterGuidCodec::parse(s.character_id) ? s.character_id : "";
+                emit::StorageEventContainerWire target;
+                target.storage = {allocate_player_block(client_key).pawn + kEquipmentStorage.index + 1, 0, 0};
+                target.slots.push_back({static_cast<uint32_t>(aoc::items::EquipSlot::FishingLure), 1, before.id});
+                remove.targets.push_back(std::move(target));
+                if (!send_controller_rpc(cs, cs.addr, client_key, kClientReceiveStorageEvent,
+                                         emit::ItemStorageEventCodec::encode(remove)))
+                    cs.equipment_restore_sent = false;
+            } else {
+                cs.equipment_restore_sent = false;
+            }
+        }
     }
     const auto* lure = catalog->lure(before.variant.item_id);
     const std::string name = lure ? lure->display : item_display_name(before.variant.item_id);
@@ -1903,6 +1922,65 @@ void GameServer::sport_tell_lure(ClientState& cs, const std::string& client_key,
                                   "metaSockets=\"\">{}</>", emit::ItemStorageEventCodec::rarity_style(tier),
                                   before.variant.item_id, quality, name);
     sport_queue_lure_callout(cs, client_key, catalog->lure_lost_key(), {{"ItemName", link}});
+}
+
+void GameServer::sport_recover_lure(ClientState& cs, const aoc::world::CharacterSnapshot& state,
+                                    aoc::world::fishing::SportSession& s,
+                                    aoc::world::fishing::SportLureOutcome outcome) {
+    namespace sf = aoc::world::fishing;
+    if (!s.lure_taken) return;
+    const auto* catalog = sport_catalog();
+    if (!catalog) return;
+    const auto& settings = sport_settings();
+    const double mult = sf::sport_lure_recovery_multiplier(outcome, settings.keep_lure, settings.critical_keep_lure_mult);
+    if (!(mult > 0.0)) return;
+    const double chance = sf::sport_keep_lure_chance(s.fishing_level, catalog->rules().keep_lure_per_level, mult);
+    const double roll = sport_uniform();
+    if (!(roll < chance)) return;
+    const auto before = *s.lure_taken;
+    const auto* lure = catalog->lure(before.variant.item_id);
+    const std::string name = lure ? lure->display : item_display_name(before.variant.item_id);
+    try {
+        const auto minted_id = random_item_instance_id();
+        bool minted_used = false;
+        const auto mint = [&]() -> std::string {
+            if (minted_used) return random_item_instance_id();
+            minted_used = true;
+            return minted_id;
+        };
+        aoc::storage::pg::ItemTag tag{aoc::storage::pg::ItemReason::SportFish};
+        tag.from.emplace(minted_id, before.id);
+        const auto restored = postgres_inventory().with_reason(std::move(tag), [&] {
+            return equipment_service().restore_equipped(state.identity.id, state.identity.class_name,
+                                                        kBackpackStorage.capacity, aoc::items::EquipSlot::FishingLure,
+                                                        before, 1, mint);
+        });
+        if (!restored.restored()) {
+            spdlog::info("[SportFishing] {} rolled lure recovery for {}, but slot 74 held another item or was full; lure remains lost",
+                         s.who, name);
+            return;
+        }
+        aoc::net::world_state::CharacterEquipmentSync{character_states_, &equipment_service()}.apply(state.identity.id,
+                                                                                                    restored.inventory);
+        // Only skip a wire update when BOTH storage returned to slot 74 under the exact pre-hook id and quantity
+        // AND the client still holds the pre-hook snapshot (no mid-fight equipment restore and no slot 74 change).
+        const bool client_matches_hook =
+            cs.equipment_restore_epoch == s.lure_taken_restore_epoch && !s.lure_slot_changed;
+        if (!restored.in_place || !client_matches_hook) cs.equipment_restore_sent = false;
+        s.lure_kept = true;
+        s.lure_taken.reset();
+        const bool crit = outcome == sf::SportLureOutcome::CriticalCatch;
+        s.lure_said = crit ? fmt::format("{} kept (critical {:.1f}x: {:.3f} < {:.3f})", name, mult, roll, chance)
+                           : fmt::format("{} kept ({:.3f} < {:.3f})", name, roll, chance);
+    } catch (const std::invalid_argument& ex) {
+        spdlog::warn("[SportFishing] {} rolled lure recovery for {}, but restore was refused ({}); lure remains lost",
+                     s.who, name, ex.what());
+    } catch (const std::exception& ex) {
+        spdlog::warn("[SportFishing] {} rolled lure recovery for {}, but restore failed ({}); resyncing inventory",
+                     s.who, name, ex.what());
+        postgres_inventory().resync(state.identity.id);
+        cs.equipment_restore_sent = false;
+    }
 }
 
 void GameServer::sport_queue_lure_callout(ClientState& cs, const std::string& client_key, const std::string& key,
@@ -2016,7 +2094,9 @@ void GameServer::sport_catch(ClientState& cs, const std::string& client_key, con
     sport_fish_change(cs, client_key, f, death, "the fish's death stats");
     // The fisher (+0.036 s in retail, here at once).
     sport_callout(cs, client_key, catalog->catch_callout());   // sf42
-    const std::string lure_said = s.lure_said;   // taken and stored at the hook (sport_take_lure)
+    sport_recover_lure(cs, state, s,
+                       critical ? sf::SportLureOutcome::CriticalCatch : sf::SportLureOutcome::NormalCatch);
+    const std::string lure_said = s.lure_said;
     sport_tell_lure(cs, client_key, s);
     const auto rod_said = sport_wear_rod(cs, client_key, state, s);
     sport_player_info(cs, client_key, sf::SportWire::player_info_sport_fishing_over(), "the encounter's end");
@@ -2143,13 +2223,15 @@ void GameServer::sport_catch_follow_up(ClientState& cs, const std::string& clien
     s.who = who;
 }
 
-void GameServer::sport_escape(ClientState& cs, const std::string& client_key, aoc::world::fishing::SportSession& s, const std::string& why) {
+void GameServer::sport_escape(ClientState& cs, const std::string& client_key, aoc::world::fishing::SportSession& s,
+                              const std::string& why, bool allow_lure_recovery) {
     namespace sf = aoc::world::fishing;
     if (!s.fish || (s.phase != sf::SportPhase::Hooked && s.phase != sf::SportPhase::Fighting)) return;
     const auto* catalog = sport_catalog();
     const double now = sport_now();
     s.phase = sf::SportPhase::Escaping;
     s.end_reason = why;
+    s.lure_recovery_eligible = allow_lure_recovery;
     ++s.problem_serial;
     ++s.counter_serial;
     s.problem = -1;
@@ -2222,7 +2304,9 @@ void GameServer::sport_escape_step(ClientState& cs, const std::string& client_ke
             sport_update_player_item(cs, client_key, s.counter_item_id, item, "the counter's end");
         }
     } else if (event == sf::SportEvent::EscapeClose) {
-        const std::string lure_said = s.lure_said;   // taken and stored at the hook (sport_take_lure)
+        sport_recover_lure(cs, state, s,
+                           s.lure_recovery_eligible ? sf::SportLureOutcome::Escape : sf::SportLureOutcome::Forfeit);
+        const std::string lure_said = s.lure_said;
         sport_tell_lure(cs, client_key, s);
         sport_player_info(cs, client_key, sf::SportWire::player_info_sport_fishing_over(), "the encounter's end");
         if (sport_settings().clear_npc_attackers_on_escape)

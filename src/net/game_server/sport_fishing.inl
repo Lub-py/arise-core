@@ -362,17 +362,24 @@ void sport_execute_step(ClientState& cs, const std::string& client_key, aoc::wor
 
 // ---- The catch ------------------------------------------------------------------------------------------------
 
-/// The lure at the hook. Retail loses it on every hooked encounter, caught or escaped (sf43, sf75), so it is
-/// decided here: kept on the roll (U < 0.001 x level), else one off the stack in slot 74, stored at once, before
-/// the hook's XP and anything the catch grants. A relog, death or unequip during the fight finds it gone already
-/// (the relog exploit of 2026-12-07 kept it: the take ran only at the catch and the escape's close). False when it
-/// could not be taken: nothing hooks then.
+/// The lure at the hook. Always takes one off the worn stack in slot 74 and stores it at once, before the fish
+/// reaches the client, before hook XP, and before anything the catch grants. A relog, death, or unequip mid-fight
+/// therefore leaves it spent (anti-relog exploit protection). Post-encounter recovery (1x base, or
+/// critical_keep_lure_mult on a critical catch) runs only after a completed fight in `sport_recover_lure`.
+/// False when it could not be taken: nothing hooks then.
 bool sport_take_lure(ClientState& cs, const aoc::world::CharacterSnapshot& state, aoc::world::fishing::SportSession& s);
 
 /// The lure told at the encounter's end, where retail tells it (sf43, sf75): the 236 Remove with the stack as it
 /// was and a count of one, and the callout queue's ConsumeLureMessage (sf64), taken out 3 s later (sf65); or the
 /// kept callout. Stores nothing.
 void sport_tell_lure(ClientState& cs, const std::string& client_key, aoc::world::fishing::SportSession& s);
+
+/// Post-encounter lure recovery: rolls once against `sport_keep_lure_chance` scaled by `outcome` (1x on a normal
+/// catch or natural escape, `critical_keep_lure_mult` on a critical catch, 0x on forfeit/disconnect/abandon) and, on
+/// success, restores one lure via `EquipmentService::restore_equipped`. Only marks `s.lure_kept = true` when storage
+/// succeeds so the client is never falsely told a lure was kept.
+void sport_recover_lure(ClientState& cs, const aoc::world::CharacterSnapshot& state,
+                        aoc::world::fishing::SportSession& s, aoc::world::fishing::SportLureOutcome outcome);
 
 void sport_queue_lure_callout(ClientState& cs, const std::string& client_key, const std::string& key,
                               const std::vector<std::pair<std::string, std::string>>& arguments);
@@ -396,7 +403,8 @@ void sport_catch_follow_up(ClientState& cs, const std::string& client_key, aoc::
 
 // ---- The escape -----------------------------------------------------------------------------------------------
 
-void sport_escape(ClientState& cs, const std::string& client_key, aoc::world::fishing::SportSession& s, const std::string& why);
+void sport_escape(ClientState& cs, const std::string& client_key, aoc::world::fishing::SportSession& s,
+                  const std::string& why, bool allow_lure_recovery = true);
 
 void sport_escape_step(ClientState& cs, const std::string& client_key, const aoc::world::CharacterSnapshot& state,
                        aoc::world::fishing::SportSession& s, aoc::world::fishing::SportEvent event);

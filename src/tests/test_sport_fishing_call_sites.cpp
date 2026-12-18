@@ -287,39 +287,79 @@ int main() {
     pin(has(cast, "if (candidate.expired(now)) continue;"),
         "sport_cast: standing fallback skips expired grounds even when require_chum is false");
 
-    // The lure relog exploit (2026-12-07): the lure was taken only at the catch and the escape's close, so a relog
-    // during the fight or the critical catch's 1.94 s leap released the fish with the lure kept. Retail loses it on
-    // every hooked encounter (docs/sport-fishing.md 4, sf43/sf75): it is taken and stored at the hook, before the
-    // fish reaches the client and before the hook's XP; the ends only tell it, and the ways out store nothing back.
+    // The lure relog exploit (2026-12-07) and post-encounter lure recovery (1x base, 4x critical catch):
+    // the lure is ALWAYS deducted and stored at the hook, before the fish reaches the client and before hook XP;
+    // post-encounter recovery rolls once in sport_recover_lure on catch (critical_keep_lure_mult on critical, 1x on
+    // normal) and on natural escape (1x), while disconnect, abandon/death, and gear-unequip escape forfeit recovery.
     const auto lure_take = between(sport, "bool GameServer::sport_take_lure(", "\n}\n");
-    pin(has(lure_take, "equipment_service().take_equipped(") && lure_take.find("take_equipped(") < lure_take.find("s.lure_taken = before;"),
-        "sport_take_lure: the lure is stored taken before the session says so");
+    pin(has(lure_take, "equipment_service().take_equipped(") &&
+            lure_take.find("take_equipped(") < lure_take.find("s.lure_taken = before;") &&
+            has(lure_take, "s.lure_slot_changed = false;") &&
+            has(lure_take, "s.lure_taken_restore_epoch = cs.equipment_restore_epoch;"),
+        "sport_take_lure: stores lure taken before session state and records the hook-time equipment restore epoch");
+    pin(!has(lure_take, "sport_keep_lure"),
+        "sport_take_lure: hook always deducts the lure immediately (no early keep roll before fight completes)");
     pin(has(bite, "if (!sport_take_lure(cs, state, s)) {") &&
             bite.find("sport_take_lure(") < bite.find("sport_deliver_fish(") &&
             bite.find("sport_take_lure(") < bite.find("player_info_hooked_fish(") &&
             bite.find("sport_take_lure(") < bite.find("grant_artisan_xp(") &&
             bite.find("sport_take_lure(") < bite.find("s.phase = sf::SportPhase::Hooked;"),
         "sport_bite: the lure is taken before the fish is shown, hooked or anything granted; no take, no hook");
-    std::size_t takes = 0;
+    std::size_t takes = 0, restores = 0;
     for (auto at = sport.find("take_equipped("); at != std::string::npos; at = sport.find("take_equipped(", at + 1)) ++takes;
+    for (auto at = sport.find("restore_equipped("); at != std::string::npos; at = sport.find("restore_equipped(", at + 1)) ++restores;
     pin(takes == 1, "sport_fishing.cpp: sport_take_lure is the one place a lure comes off");
+    pin(restores == 1, "sport_fishing.cpp: sport_recover_lure is the one place a lure is restored");
+    const auto recover = between(sport, "void GameServer::sport_recover_lure(", "\n}\n");
+    pin(has(recover, "sf::sport_lure_recovery_multiplier(outcome, settings.keep_lure, settings.critical_keep_lure_mult)") &&
+            has(recover, "sf::sport_keep_lure_chance(s.fishing_level, catalog->rules().keep_lure_per_level, mult)") &&
+            has(recover, "equipment_service().restore_equipped(") &&
+            has(recover, "if (!restored.restored()) {") &&
+            recover.find("if (!restored.restored()) {") < recover.find("s.lure_kept = true;") &&
+            has(recover, "cs.equipment_restore_epoch == s.lure_taken_restore_epoch && !s.lure_slot_changed;") &&
+            has(recover, "if (!restored.in_place || !client_matches_hook) cs.equipment_restore_sent = false;") &&
+            has(recover, "postgres_inventory().resync(state.identity.id);"),
+        "sport_recover_lure: scales by outcome, skips when slot 74 is occupied/full, restores atomically before marking kept, resyncs unless client still holds pre-hook slot 74");
     const auto catch_ = between(sport, "void GameServer::sport_catch(", "\n}\n");
     const auto escape_step = between(sport, "void GameServer::sport_escape_step(", "\n}\n");
+    const auto gear_changed = between(sport, "void GameServer::sport_fishing_gear_changed(", "\n}\n");
     const auto abandon = between(sport, "void GameServer::sport_abandon(", "\n}\n");
     const auto disconnect = between(sport, "void GameServer::sport_fishing_disconnect(", "\n}\n");
-    pin(has(catch_, "sport_tell_lure(cs, client_key, s);") && catch_.find("sport_tell_lure(") < catch_.find("grant_artisan_xp("),
-        "sport_catch: the lure told before the catch's XP and crate");
-    pin(has(escape_step, "sport_tell_lure(cs, client_key, s);"), "sport_escape_step: the escape tells the lure");
+    pin(has(catch_, "sport_recover_lure(cs, state, s,") &&
+            has(catch_, "critical ? sf::SportLureOutcome::CriticalCatch : sf::SportLureOutcome::NormalCatch") &&
+            catch_.find("sport_recover_lure(") < catch_.find("sport_tell_lure(") &&
+            catch_.find("sport_tell_lure(") < catch_.find("grant_artisan_xp("),
+        "sport_catch: recovers critical (4x) or normal (1x) lure before telling client and granting XP");
+    pin(has(escape_step, "sport_recover_lure(cs, state, s,") &&
+            has(escape_step, "s.lure_recovery_eligible ? sf::SportLureOutcome::Escape : sf::SportLureOutcome::Forfeit") &&
+            escape_step.find("sport_recover_lure(") < escape_step.find("sport_tell_lure("),
+        "sport_escape_step: rolls 1x recovery only on eligible escapes (forfeit on unequip) before telling client");
+    pin(has(gear_changed, "if (lure_stack_changed) s.lure_slot_changed = true;") &&
+            has(gear_changed, "sport_escape(cs, client_key, s, why, /*allow_lure_recovery=*/false)"),
+        "sport_fishing_gear_changed: records slot 74 changes and forfeits lure recovery on unequip escape");
     pin(has(abandon, "sport_tell_lure(cs, client_key, s);"), "sport_abandon: a death tells the lure, it does not give it back");
-    for (const auto& [name, body] : {std::pair{"sport_catch", catch_}, std::pair{"sport_escape_step", escape_step},
-                                     std::pair{"sport_abandon", abandon}, std::pair{"sport_fishing_disconnect", disconnect}}) {
-        const bool stores = has(body, "sport_take_lure(") || has(body, "equipment_service()") || has(body, "inventory_repository()") ||
-                            has(body, "place_equipped(") || has(body, "add_item(");
-        if (stores) std::cerr << "test_sport_fishing_call_sites: " << name << " stores an item\n";
-        pin(!stores, "the encounter's ends and the ways out take or give back no lure (only the hook does)");
+    for (const auto& [name, body] : {std::pair{"sport_abandon", abandon}, std::pair{"sport_fishing_disconnect", disconnect}}) {
+        const bool stores = has(body, "sport_take_lure(") || has(body, "sport_recover_lure(") ||
+                            has(body, "equipment_service()") || has(body, "inventory_repository()") ||
+                            has(body, "place_equipped(") || has(body, "restore_equipped(") || has(body, "add_item(");
+        if (stores) std::cerr << "test_sport_fishing_call_sites: " << name << " stores or recovers an item\n";
+        pin(!stores, "abandon and disconnect never take or recover a lure");
     }
     const auto tell = between(sport, "void GameServer::sport_tell_lure(", "\n}\n");
-    pin(!has(tell, "take_equipped(") && !has(tell, "equipment_service()"), "sport_tell_lure stores nothing");
+    pin(!has(tell, "take_equipped(") && !has(tell, "restore_equipped(") && !has(tell, "equipment_service()"),
+        "sport_tell_lure stores nothing");
+    pin(has(tell, "cs.equipment_restore_epoch != s.lure_taken_restore_epoch || !cs.equipment_restore_sent;") &&
+            has(tell, "if (s.lure_slot_changed) {") &&
+            tell.find("already_synced_or_pending") < tell.find("EventType::Remove"),
+        "sport_tell_lure: skips 236 Remove when a post-hook restore already ran or is pending, and resyncs when slot 74 moved");
+    const auto inv_src = read_source(root / "src/features/inventory/net/game_server_inventory.cpp");
+    const auto restore_eq = between(inv_src, "void GameServer::restore_equipment(", "\nvoid GameServer::probe_empty_equipment_snapshot(");
+    pin(has(restore_eq, "if (equipment_sent) ++cs.equipment_restore_epoch;"),
+        "restore_equipment: bumps equipment_restore_epoch whenever kEquipmentStorage is sent");
+    const auto client_state_src = read_source(root / "src/net/connection/client_state.h");
+    pin(has(client_state_src, "uint64_t equipment_restore_epoch = 0;") &&
+            has(client_state_src, "equipment_restore_epoch = 0;"),
+        "ClientState: declares and resets equipment_restore_epoch");
     // #1775: the players watching an angler saw no cast, no line and no counters. The angler's own items reach them
     // as any ability use's do (RemotePlayers::cast_started / cast_jumped / cast_ended, docs/remote-players.md "Casts").
     const auto confirm = between(sport, "uint32_t GameServer::sport_confirm_player(", "\n}\n");

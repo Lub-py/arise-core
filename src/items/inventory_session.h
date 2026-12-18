@@ -82,6 +82,11 @@ public:
         auto next=inventory_;next.take_from_equipped(slot,quantity,expected_id);
         commit(std::move(next));
     }
+    // Adds `quantity` back onto an existing worn stack in one stored step (CharacterInventory::add_to_equipped).
+    void add_to_equipped(EquipSlot slot,uint32_t quantity,const std::string& expected_id,uint32_t max_stack) {
+        auto next=inventory_;next.add_to_equipped(slot,quantity,expected_id,max_stack);
+        commit(std::move(next));
+    }
     void remove_item(const std::string& expected_id) {
         auto next=inventory_;next.remove_item(expected_id);
         commit(std::move(next));

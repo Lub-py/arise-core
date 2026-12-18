@@ -1174,4 +1174,58 @@ std::optional<std::string> EquipmentService::craft_items_refusal(const std::stri
     return std::nullopt;
 }
 
+EquipmentService::RestoreEquippedResult EquipmentService::restore_equipped(
+        const std::string& owner,const std::string& class_name,uint32_t backpack_capacity,
+        EquipSlot slot,const ItemInstance& taken,uint32_t quantity,
+        const std::function<std::string()>& new_id) const {
+    if (!supported_slot(slot) || is_resource_bag_slot(slot))
+        throw std::invalid_argument("Unsupported equip slot");
+    if (!quantity || quantity > taken.quantity)
+        throw std::invalid_argument("Restore quantity exceeds what was taken");
+    InventorySession session(equipment_,repository_,owner,class_name,backpack_capacity);
+    RestoreEquippedResult result;
+    result.before=session.snapshot();
+    result.inventory=result.before;
+
+    // 1. Same stack (or another compatible stack of the same item) is worn in `slot`: increment in place if room allows.
+    if (const auto worn=result.before.equipment.find(slot); worn!=result.before.equipment.end()) {
+        const bool same_id=(worn->second.id==taken.id);
+        if (same_id || tops_up(worn->second,taken,&rules_.definitions())) {
+            const uint32_t base_limit=std::max<uint32_t>(1,max_stack_of(worn->second.variant));
+            const uint32_t limit=same_id ? std::max(base_limit,taken.quantity) : base_limit;
+            if (worn->second.quantity<limit && quantity<=limit-worn->second.quantity) {
+                const bool matches_before=same_id && (worn->second.quantity+quantity==taken.quantity);
+                session.add_to_equipped(slot,quantity,worn->second.id,limit);
+                result.placement=RestoreEquippedResult::Placement::IncrementedSlot;
+                result.in_place=matches_before;
+                result.inventory=session.snapshot();
+                return result;
+            }
+        }
+        return result;
+    }
+
+    // 2. `slot` is empty: re-place under `taken.id` only when the take emptied the stack (so `taken.id` left
+    //    storage and item.instances); otherwise mint a fresh id so it cannot collide with a moved stack.
+    if (!equipment_.permits(class_name,taken.variant,slot) || blocked_by_two_hander(result.before,slot))
+        return result;
+    if (!taken.creation) throw std::invalid_argument("Restored item needs creation state");
+    ItemInstance restored=taken;
+    restored.quantity=quantity;
+    if (taken.quantity==quantity) {
+        session.grant_equipped(slot,std::move(restored));
+        result.placement=RestoreEquippedResult::Placement::ReplacedSlot;
+        result.in_place=true;
+        result.inventory=session.snapshot();
+        return result;
+    }
+    if (!new_id) throw std::invalid_argument("A fresh instance id is required to restore the item");
+    restored.id=new_id();
+    session.grant_equipped(slot,std::move(restored));
+    result.placement=RestoreEquippedResult::Placement::MintedInSlot;
+    result.in_place=false;
+    result.inventory=session.snapshot();
+    return result;
+}
+
 }  // namespace aoc::items

@@ -7,6 +7,7 @@
 #include "world/fishing/sport_catalog.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
@@ -110,7 +111,8 @@ struct SportFishingSettings {
     int max_runs_without_reel = 0;
     bool encounter_ending_callout = false;
     bool passive_strain_confirmation = false;
-    bool keep_lure = true;                // U < 0.001 x Fishing level keeps the lure
+    bool keep_lure = true;                // U < keep_per_level x Fishing level recovers the lure
+    double critical_keep_lure_mult = 4.0; // multiplier on lure recovery chance for critical catches (resulting chance clamped to [0, 1])
     bool lure_kept_callout = true;
     double rod_durability_loss = 10;
     std::string crate_roll = "correlated";  // "correlated" or "independent"
@@ -245,6 +247,21 @@ struct SportFishingSettings {
         flag("encounter_ending_callout", s.encounter_ending_callout);
         flag("passive_strain_confirmation", s.passive_strain_confirmation);
         flag("keep_lure", s.keep_lure);
+        if (const auto it = d.find("critical_keep_lure_mult"); it != d.end()) {
+            if (!it->is_number()) {
+                warn("critical_keep_lure_mult", "a number");
+            } else {
+                const double value = it->get<double>();
+                if (!std::isfinite(value)) {
+                    warn("critical_keep_lure_mult", "a finite number >= 1.0");
+                } else if (value < 1.0) {
+                    if (warnings) warnings->push_back("critical_keep_lure_mult is below 1.0; clamped to 1.0");
+                    s.critical_keep_lure_mult = 1.0;
+                } else {
+                    s.critical_keep_lure_mult = value;
+                }
+            }
+        }
         flag("lure_kept_callout", s.lure_kept_callout);
         number("rod_durability_loss", s.rod_durability_loss);
         word("crate_roll", s.crate_roll, {"correlated", "independent"});

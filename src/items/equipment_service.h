@@ -881,6 +881,31 @@ public:
         session.take_from_equipped(slot,quantity,expected_id);
         return session.snapshot();
     }
+    // Restores `quantity` unit(s) of a previously-taken worn stack `taken` (its state BEFORE `take_equipped` ran)
+    // back into `slot` in ONE stored step (optimistic-revision guarded via InventorySession), with no backpack
+    // fallback:
+    //   1. If `slot` holds `taken.id` or another compatible stack (`tops_up`) with room up to the stack limit,
+    //      increments that worn stack in place (`in_place` is true iff `slot` held `taken.id` and now holds
+    //      `taken.quantity`, matching what an unresynced client still displays).
+    //   2. Else if `slot` is empty, permitted for `taken`, and not blocked by a worn two-hander:
+    //      - If `taken.quantity == quantity` (the take emptied `slot` and retired `taken.id` from storage and
+    //        item.instances), re-places `taken` under its original id (`ReplacedSlot`, `in_place` is true).
+    //      - Otherwise (`taken.quantity > quantity`: `taken.id` survived the take and may now live elsewhere),
+    //        mints a fresh id via `new_id` and places `quantity` in `slot` (`MintedInSlot`, `in_place` is false).
+    //   3. Else (`slot` holds a different item, the compatible stack is already full, or `slot` cannot hold
+    //      `taken`): stores nothing and returns `Placement::NotRestored` with `inventory == before`.
+    // Throws `std::invalid_argument` (storing nothing) if inputs are invalid, or if `creation` / `new_id` is
+    // absent when placing into an empty slot.
+    struct RestoreEquippedResult {
+        enum class Placement : uint8_t { NotRestored, IncrementedSlot, ReplacedSlot, MintedInSlot };
+        Placement placement = Placement::NotRestored;
+        bool in_place = false;   // true iff `slot` now holds `taken.id` at `taken.quantity`
+        InventorySnapshot before, inventory;
+        bool restored() const { return placement != Placement::NotRestored; }
+    };
+    RestoreEquippedResult restore_equipped(const std::string& owner,const std::string& class_name,
+                                           uint32_t backpack_capacity,EquipSlot slot,const ItemInstance& taken,
+                                           uint32_t quantity,const std::function<std::string()>& new_id={}) const;
     // The slot an owned item equips into: its class starter slot, else the
     // first free slot its definition declares, else the first declared one
     // (a bag goes into an empty bag slot before it would replace a worn bag).

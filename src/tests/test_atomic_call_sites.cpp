@@ -217,6 +217,12 @@ int main() {
     pin(has(lure, "equipment_service().take_equipped("), "lure: one off the worn stack in one save");
     pin(!has(lure, "remove_item("), "lure: the stack is not removed whole");
     pin(!has(lure, "place_equipped("), "lure: the rest is not placed back in a second save");
+    const auto lure_recover = between(fishing, "void GameServer::sport_recover_lure(", "\n}");
+    pin(has(lure_recover, "equipment_service().restore_equipped("), "lure recovery: one back in one save");
+    pin(!has(lure_recover, "remove_item(") && !has(lure_recover, "place_equipped("),
+        "lure recovery: no two-step remove/place dance");
+    pin(has(lure_recover, "postgres_inventory().resync(state.identity.id);"),
+        "lure recovery: a failed save reads the inventory cache again");
     const auto rod = between(fishing, "std::string GameServer::sport_wear_rod(", "\n}");
     pin(has(rod, "equipment_service().wear_equipped("), "rod: the wear is one save");
     pin(has(rod, "static_cast<float>(loss), s.rod_instance)"), "rod: the wear names the instance this cast holds");
@@ -1449,7 +1455,7 @@ int main() {
             {"src/net/game_server/caravan_master.cpp", {"ItemReason::Caravan", "ItemReason::VehicleDeploy"}},
             {"src/net/game_server/caravan_deploy.cpp", {"ItemReason::VehicleDeploy"}},
             {"src/net/game_server/caravans.cpp", {"ItemReason::VehicleCargo"}},
-            {"src/net/game_server/sport_fishing.cpp", {"ItemReason::CorpseTake", "ItemReason::CrateSale"}},
+            {"src/net/game_server/sport_fishing.cpp", {"ItemReason::SportFish", "ItemReason::CorpseTake", "ItemReason::CrateSale"}},
             {"src/net/game_server/fishing.cpp", {"ItemReason::GmGive"}},
             {"src/net/game_server/game_server_console.cpp", {"{\"operator\", character_id}", "{\"operator\", id}", "ItemReason::GmGive, id}"}},
         };
