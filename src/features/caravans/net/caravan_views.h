@@ -88,6 +88,9 @@ struct CaravanViews {
         float health_shown = 0;
         /// The Mana the public array holds on this connection (the open's, then each delta's): the speed boost's charge changes it (docs/caravans.md M7.7d).
         float mana_shown = 0;
+        /// The Caravan_MoveSpeedWater the public array holds on this connection (the open's, then each delta's): tracks boosts, node boons,
+        /// and live balance toggles of the offroad-derived water-speed workaround.
+        float water_speed_shown = 0;
         /// The CombatInfo's bInCombat as this connection holds it (CaravanDeathCodec::combat_state), and with it the Caravan_MoveSpeed in the public array being the halved one (CaravanDeathCodec::move_speed_in_combat): the two
         /// travel in one send. An open writes bIsDead only and the speed as it is at rest, so it starts false.
         bool combat_info_shown = false;

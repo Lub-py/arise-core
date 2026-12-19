@@ -139,11 +139,13 @@ void LiveRatesPoller::poll_configs(bool force) {
                 spdlog::info("[Balance] {} missing; retail combat/caravan defaults apply", balance_path.string());
             } else {
                 spdlog::info("[Balance] {} loaded (enabled={}, pve={:.2f}, pvp={:.2f}, mob={:.2f}, heal={:.2f}, "
-                             "ooc_hp={:.2f}, ooc_mp={:.2f}, salve={:.2f}, driver_def={}, part_mit={}, road_mult={:.2f}, wagon_mp_s={:.2f})",
+                             "ooc_hp={:.2f}, ooc_mp={:.2f}, salve={:.2f}, driver_def={}, part_mit={}, road_mult={:.2f}, "
+                             "wagon_mp_s={:.2f}, water_from_offroad={}, water_mult={:.2f})",
                              balance_path.string(), cfg.enabled, cfg.player_damage_pve, cfg.player_damage_pvp,
                              cfg.creature_damage, cfg.player_healing, cfg.ooc_health_regen, cfg.ooc_mana_regen,
                              cfg.salve_heal_mult, cfg.driver_defense_enabled, cfg.part_mitigation_enabled,
-                             cfg.caravan_road_speed_mult, cfg.caravan_mana_regen_per_second);
+                             cfg.caravan_road_speed_mult, cfg.caravan_mana_regen_per_second,
+                             cfg.caravan_water_speed_from_offroad, cfg.caravan_water_speed_offroad_mult);
             }
         } catch (const std::exception& ex) {
             spdlog::warn("[Balance] {} could not be read ({}); previous settings stay", balance_path.string(), ex.what());

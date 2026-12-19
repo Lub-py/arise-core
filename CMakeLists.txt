@@ -3692,6 +3692,7 @@ set(AOC_TEST_TARGETS
     test_caravan_relic_recovery
     test_caravan_combat_pins
     test_caravan_event_wiring
+    test_caravan_water_speed
     test_gm_wagon_row
     test_vehicle_turn_in
     test_caravan_destroy_store
@@ -4750,6 +4751,20 @@ target_link_libraries(test_crate_rules PRIVATE aoc_caravans aoc_items)
 
 
 
+# Temporary UI-visibility workaround for Caravan water movement speed (BalanceConfig::caravan_water_speed_from_offroad,
+# CaravanService::speeds_of / build_sheet / reconcile_boost / max_move_speed). Standalone: no design/ or DB.
+add_executable(test_caravan_water_speed
+    src/tests/test_caravan_water_speed.cpp
+    src/net/npc/npc_emitter.cpp
+    src/net/npc/player_body.cpp)
+target_include_directories(test_caravan_water_speed PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(test_caravan_water_speed PRIVATE AOC_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(test_caravan_water_speed PRIVATE
+    aoc_caravans aoc_live_rates aoc_population_channels aoc_mount_link aoc_net_guids aoc_items nlohmann_json::nlohmann_json)
+if(MSVC)
+    target_compile_definitions(test_caravan_water_speed PRIVATE
+        _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
 
 
 # The ONE builder of the export of a resource-bag-family component's class (protocol/emit/resource_storage_replication_codec.h, component_class_export), which the
@@ -8125,6 +8140,7 @@ set(_aoc_standalone_candidates
     test_money_tag
     test_relevancy_tiers
     test_tick_profile
+    test_caravan_water_speed
     link_check_aoc_module_migrations
     link_check_aoc_postgres_connection
     link_check_aoc_client_mod

@@ -120,6 +120,22 @@ std::vector<BunchWriter> frame(const BunchWriter& payload, size_t split, uint32_
     return NpcEmitter::open_fragments(payload, split, channel, sequence);
 }
 
+// Computes Caravan_MoveSpeedWater (public StatRepInt32EveryoneProxy item 20).
+//
+// Temporary UI-visibility workaround: in-game caravan part tooltips currently display only Base Speed and Road Speed --
+// Water Movement Speed (Caravan_MoveSpeedWaterBaseRating) is NOT shown in the UI. Because surfacing an independent
+// Water Speed stat properly requires a larger client UI rework, enabling `caravans.water_speed_from_offroad` derives
+// water speed from visible offroad speed (Mount Base Speed + Wheels Base Speed: 240 * MoveSpeedBase * BaseMod) times
+// `caravans.water_speed_offroad_mult` (default 1.25 = +25%). When disabled, exact retail math stays in effect.
+float water_speed_of(double move_speed_base, double move_speed_water_base, double base_mod) {
+    if (aoc::balance::caravan_water_speed_from_offroad()) {
+        const double offroad_speed = 240.0 * move_speed_base * base_mod;
+        return static_cast<float>(offroad_speed * aoc::balance::caravan_water_speed_offroad_mult());
+    }
+    return static_cast<float>(120.0 * move_speed_base * base_mod +
+                              80.0 * move_speed_water_base * BasicCaravan::kMoveSpeedWaterMod);
+}
+
 }  // namespace
 
 CharacterPosition CaravanService::ahead_of(const CharacterPosition& from, double facing_deg) {
@@ -609,6 +625,7 @@ void CaravanService::open(ClientState& cs, const std::string& client_key, uint64
     // its event runs. The combat is NOT in the open: it writes the speed at rest, so a wagon still in combat is brought to the halved one (and bInCombat) by `reconcile_boost`, as any view that lags.
     view.health_shown = params.stats.health;
     view.mana_shown = params.stats.mana;   // the Mana the wagon holds now: a boost's charge is in the open
+    view.water_speed_shown = params.stats.caravan_move_speed_water;
     view.combat_info_shown = false;
     view.dead_shown = wagon.dead;
     view.second_owed = false;
@@ -2553,14 +2570,15 @@ void CaravanService::reconcile_boost(ClientState& cs, const std::string& client_
     const bool with_health = !(wagon.dead && !view.dead_shown) && view.health_shown != target_health;
     // The Mana the boost's charge took (start_boost): the wagon's public Mana, item 22, which is what the client checks the boost's cost against.
     const bool mana_changed = view.mana_shown != wagon.params.stats.mana;
+    const auto speeds = speeds_of(wagon, boosted);
     const bool boost_changed = view.boost_shown != boosted;
     const bool road_changed = view.road_mod_shown != wagon.road_mod;
     const bool node_changed = view.node_mod_shown != wagon.node_boons.base_mod;
+    const bool water_changed = !wagon.dead && view.water_speed_shown != speeds.move_speed_water;
     const bool combat_changed = view.combat_info_shown != wagon.in_combat;
-    if (with_health || mana_changed || boost_changed || road_changed || node_changed || combat_changed) {
-        const auto speeds = speeds_of(wagon, boosted);
-        // The items in the order of L pkt176: Health, then Caravan_MoveSpeed (halved while the wagon is in combat, or softened while SpeedBoost runs), then -- for the boost and the zone's Caravan boons, which
-        // change Caravan_MoveSpeedBaseMod: road contact never changes water speed -- Caravan_MoveSpeedWater. Mana goes after Health, where the open writes it (kStatSlots).
+    if (with_health || mana_changed || boost_changed || road_changed || node_changed || water_changed || combat_changed) {
+        // The items in the order of L pkt176: Health, then Caravan_MoveSpeed (halved while the wagon is in combat, or softened while SpeedBoost runs), then -- for the boost, the zone's Caravan boons, or a live
+        // balance toggle of the water-speed workaround: road contact never changes water speed -- Caravan_MoveSpeedWater. Mana goes after Health, where the open writes it (kStatSlots).
         // The water speed is not halved: no source says the combat does it (docs/caravans-kill.md section 8).
         std::vector<aoc::wire::StatArrayItem> items;
         if (with_health) items.push_back(CaravanDeathCodec::health_item(target_health));
@@ -2571,7 +2589,7 @@ void CaravanService::reconcile_boost(ClientState& cs, const std::string& client_
                 : CaravanDeathCodec::move_speed_in_combat(speeds.move_speed, wagon.in_combat);
             items.push_back(CaravanDeathCodec::move_speed_item(shown_speed));
         }
-        if (boost_changed || node_changed) items.push_back(BasicCaravan::public_speed_items(speeds)[1]);
+        if (boost_changed || node_changed || water_changed) items.push_back(BasicCaravan::public_speed_items(speeds)[1]);
         // The key moves by the number of items when the delta carries Health (L pkt176: 1260 to 1262, a hit's Health alone 1 more), and by one for the speeds alone (the boost's two items: 24 to 25, test_caravan_boost).
         const uint32_t key = view.stats_key + (with_health ? static_cast<uint32_t>(items.size()) : 1u);
         BunchWriter blocks;
@@ -2582,8 +2600,12 @@ void CaravanService::reconcile_boost(ClientState& cs, const std::string& client_
             // "boosted speeds", "restored speeds", "road speeds", "in-combat speeds", and "Health and ..." when the Health goes with them (the line the boost test reads: "speeds could not be sent to").
             std::string what = with_health ? "Health" : "";
             if (mana_changed) what += what.empty() ? "Mana" : " and Mana";
-            if (boost_changed || road_changed || node_changed || combat_changed) {
-                const char* kind = boost_changed ? (boosted ? "boosted" : "restored") : road_changed ? "road" : node_changed ? "zone boon" : wagon.in_combat ? "in-combat" : "out-of-combat";
+            if (boost_changed || road_changed || node_changed || water_changed || combat_changed) {
+                const char* kind = boost_changed ? (boosted ? "boosted" : "restored")
+                                 : road_changed  ? "road"
+                                 : node_changed  ? "zone boon"
+                                 : water_changed ? "water"
+                                 : wagon.in_combat ? "in-combat" : "out-of-combat";
                 what += fmt::format("{}{} speeds", what.empty() ? "" : " and ", kind);
             }
             spdlog::warn("[Caravan] wagon actor={:#x}'s {} could not be sent to {}: asked again", wagon.params.actor.ObjectId, what, client_key);
@@ -2593,6 +2615,7 @@ void CaravanService::reconcile_boost(ClientState& cs, const std::string& client_
         view.stats_key = key;
         if (with_health) view.health_shown = target_health;
         view.mana_shown = wagon.params.stats.mana;
+        if (boost_changed || node_changed || water_changed) view.water_speed_shown = speeds.move_speed_water;
         view.boost_shown = boosted;
         view.road_mod_shown = wagon.road_mod;
         view.node_mod_shown = wagon.node_boons.base_mod;
@@ -2651,8 +2674,7 @@ BasicCaravan::Speeds CaravanService::speeds_of(const Wagon& wagon, bool boosted)
     out.move_speed = static_cast<float>(240.0 * wagon.sheet.move_speed_base * base_mod +
                                         160.0 * wagon.sheet.move_speed_road * wagon.road_mod *
                                             aoc::balance::caravan_road_speed_mult());
-    out.move_speed_water = static_cast<float>(120.0 * wagon.sheet.move_speed_base * base_mod +
-                                              80.0 * wagon.sheet.move_speed_water_base * BasicCaravan::kMoveSpeedWaterMod);
+    out.move_speed_water = water_speed_of(wagon.sheet.move_speed_base, wagon.sheet.move_speed_water_base, base_mod);
     out.move_speed_base_mod = static_cast<float>(base_mod);
     out.acceleration_base = static_cast<float>(acceleration_base);
     out.acceleration = static_cast<float>(100.0 * acceleration_base);
@@ -2665,7 +2687,11 @@ CaravanService::WagonSheet CaravanService::build_sheet(const StabledVehicle& rec
     WagonSheet out;
     const bool has_installed = std::any_of(record.parts.begin(), record.parts.end(),
                                            [](const StabledPart& p) { return !p.base; });
-    if (!has_installed) return out;
+    if (!has_installed) {
+        stats.caravan_move_speed_water =
+            water_speed_of(out.move_speed_base, out.move_speed_water_base, BasicCaravan::kMoveSpeedBaseMod);
+        return out;
+    }
     const auto effective = effective_caravan_parts(record.parts);
     const auto sum_stat = [&](uint64_t stat_id, bool floor_each = false) -> std::optional<double> {
         double sum = 0.0;
@@ -2735,9 +2761,8 @@ CaravanService::WagonSheet CaravanService::build_sheet(const StabledVehicle& rec
         if (const auto v = sum_stat(mag_id); v && *v > 0.0) out.magical_mitigation_rating = *v;
     }
     stats.caravan_move_speed = static_cast<float>(240.0 * out.move_speed_base * BasicCaravan::kMoveSpeedBaseMod);
-    stats.caravan_move_speed_water = static_cast<float>(
-        120.0 * out.move_speed_base * BasicCaravan::kMoveSpeedBaseMod +
-        80.0 * out.move_speed_water_base * BasicCaravan::kMoveSpeedWaterMod);
+    stats.caravan_move_speed_water =
+        water_speed_of(out.move_speed_base, out.move_speed_water_base, BasicCaravan::kMoveSpeedBaseMod);
     return out;
 }
 

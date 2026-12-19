@@ -85,6 +85,9 @@ BalanceConfig BalanceConfig::parse_json_text(const std::string& json_text, std::
         read_double(cv, "mana_regen_per_second", out.caravan_mana_regen_per_second, 0.0, 50.0);
         read_double(cv, "combat_boost_speed_mult", out.caravan_combat_boost_speed_mult, 0.25, 1.0);
         read_bool(cv, "utility_abilities_enabled", out.caravan_utility_abilities_enabled);
+        // Temporary UI-visibility workaround: derive water speed from visible offroad base speed * bonus mult.
+        read_bool(cv, "water_speed_from_offroad", out.caravan_water_speed_from_offroad);
+        read_double(cv, "water_speed_offroad_mult", out.caravan_water_speed_offroad_mult, 0.25, 5.0);
     }
     if (const auto it = doc.find("corruption"); it != doc.end() && it->is_object()) {
         const auto& cp = *it;

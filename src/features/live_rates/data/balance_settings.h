@@ -47,6 +47,12 @@ struct BalanceConfig {
     double caravan_mana_regen_per_second = 0.0;
     double caravan_combat_boost_speed_mult = 0.5;
     bool caravan_utility_abilities_enabled = false;
+    // Temporary UI-visibility workaround: in-game caravan part tooltips currently display Base Speed and Road Speed
+    // but do NOT display Water Movement Speed (Caravan_MoveSpeedWaterBaseRating). Until a larger client UI rework
+    // exposes Water Speed to players, enabling this derives water speed from visible offroad speed (Mount Base Speed
+    // + Wheels Base Speed) multiplied by caravan_water_speed_offroad_mult (default 1.25 = +25%).
+    bool caravan_water_speed_from_offroad = false;
+    double caravan_water_speed_offroad_mult = 1.25;
 
     bool corruption_anti_laundering_enabled = false;
     bool corruption_hostile_cleanse_only = false;
@@ -90,6 +96,8 @@ struct State {
     std::atomic<double> caravan_mana_regen_per_second{0.0};
     std::atomic<double> caravan_combat_boost_speed_mult{0.5};
     std::atomic<bool> caravan_utility_abilities_enabled{false};
+    std::atomic<bool> caravan_water_speed_from_offroad{false};
+    std::atomic<double> caravan_water_speed_offroad_mult{1.0};
 
     std::atomic<bool> corruption_anti_laundering_enabled{false};
     std::atomic<bool> corruption_hostile_cleanse_only{false};
@@ -157,6 +165,8 @@ inline void apply_effective_locked(State& s) {
     s.caravan_mana_regen_per_second.store(eff ? cfg.caravan_mana_regen_per_second : 0.0, std::memory_order_relaxed);
     s.caravan_combat_boost_speed_mult.store(eff ? cfg.caravan_combat_boost_speed_mult : 0.5, std::memory_order_relaxed);
     s.caravan_utility_abilities_enabled.store(eff && cfg.caravan_utility_abilities_enabled, std::memory_order_relaxed);
+    s.caravan_water_speed_from_offroad.store(eff && cfg.caravan_water_speed_from_offroad, std::memory_order_relaxed);
+    s.caravan_water_speed_offroad_mult.store(eff ? cfg.caravan_water_speed_offroad_mult : 1.0, std::memory_order_relaxed);
 
     const bool anti_launder = eff && cfg.corruption_anti_laundering_enabled;
     s.corruption_anti_laundering_enabled.store(anti_launder, std::memory_order_relaxed);
@@ -354,6 +364,14 @@ inline double caravan_combat_boost_speed_mult() {
 
 inline bool caravan_utility_abilities_enabled() {
     return detail::state().caravan_utility_abilities_enabled.load(std::memory_order_relaxed);
+}
+
+inline bool caravan_water_speed_from_offroad() {
+    return detail::state().caravan_water_speed_from_offroad.load(std::memory_order_relaxed);
+}
+
+inline double caravan_water_speed_offroad_mult() {
+    return detail::state().caravan_water_speed_offroad_mult.load(std::memory_order_relaxed);
 }
 
 inline bool corruption_anti_laundering_enabled() {
